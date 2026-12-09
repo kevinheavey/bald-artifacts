@@ -26,3 +26,9 @@ and stops if the installed version differs.
 Each artifact contains object code built from the pinned upstream sources its
 manifest names, under those projects' licenses, whose notices are included in
 the artifact. The packaging scripts are part of Bald, under its MIT license.
+
+The `captures-any` workloads (Bald's `scripts/publish-linux-cross.py`) also
+hold object code from Ubuntu packages: libgcc and the MinGW runtime
+(`gcc-mingw-w64`, `mingw-w64`) and Wine's import libraries. The exact Ubuntu
+source packages those were built from are in `sources-any`, and each
+workload's `licenses/notices/SOURCES.txt` names them.
