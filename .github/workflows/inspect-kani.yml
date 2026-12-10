@@ -1,4 +1,4 @@
-name: Summarize compiler diagnostics by location
+name: Summarize proof timings and outcomes
 on: [push]
 permissions:
   contents: read
@@ -10,12 +10,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP"
-          gh run download 48608418777 -R kevinheavey/bald --name kani-serial --dir verifier
+          gh run download 48615358272 -R kevinheavey/bald --pattern 'kani-profile-*' --dir verifier
           python3 - <<'PY'
           import re
           from pathlib import Path
-          s = re.sub(r'\x1b\[[0-9;]*m','',Path("verifier/kani.txt").read_text(errors="replace"))
-          unique = sorted(set(re.findall(r'^error(?:\[[^\]]+\])?: [^\n]+\n\s*--> [^\n]+', s, flags=re.M)))
-          print('\n'.join(unique))
-          print('\n'.join(sorted(set(re.findall(r'^Verification failed for - .*$',s,re.M)))))
+          times, failures = [], []
+          paths = sorted(Path('verifier').rglob('*.log'))
+          for p in paths:
+              threads = {}
+              current = None
+              for line in p.read_text(errors='replace').splitlines():
+                  m = re.match(r'Thread (\d+): Checking harness (.+)\.\.\.', line)
+                  if m:
+                      threads[m[1]] = m[2]
+                  m = re.match(r'Thread (\d+):\s*$', line)
+                  if m:
+                      current = threads.get(m[1])
+                  if current:
+                      if line.startswith('Verification Time:'):
+                          times.append((float(line.split()[2].removesuffix('s')), p.stem, current))
+                      if line.startswith(('CBMC timed out', 'CBMC appears to have run out of memory', 'VERIFICATION:- FAILED', 'Failed Checks:')):
+                          failures.append((p.stem, current, line))
+          print('Crates:',len(paths))
+          print('Slowest verified harnesses:')
+          for t in sorted(times,reverse=True)[:20]:
+              print(*t)
+          print('Failed verifications:')
+          for f in failures:
+              print(*f)
           PY
