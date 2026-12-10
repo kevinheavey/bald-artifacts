@@ -1,0 +1,22 @@
+name: Check proposed workflow updates
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 52bc8c578b76f992a29f7599a18f79901c4a7038
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - run: |
+          cp .candidate/relro.yml .github/workflows/relro-runtime.yml
+          cp .candidate/windows.yml .github/workflows/ci-windows.yml
+          rm -rf .candidate
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          python3 -c "import yaml,pathlib; [yaml.safe_load(pathlib.Path('.github/workflows', name).read_text()) for name in ('relro-runtime.yml','ci-windows.yml')]"

@@ -1,0 +1,322 @@
+name: Windows acceptance
+
+on:
+  workflow_dispatch:
+  # Pushing a ci-windows/* branch runs this without API access to dispatch it.
+  push:
+    branches: ['ci-windows/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Steps that run bald outside scripts/test-all.sh compare its links with
+# other linkers' and recorded expectations: the layout without slack.
+env:
+  BALD_INTERNAL_TEST_DEFAULT_INCREMENTAL: "0"
+  # Use the same ci-test settings as the macOS linker suite.
+  CARGO_PROFILE_CI_TEST_OPT_LEVEL: '1'
+  CARGO_PROFILE_CI_TEST_DEBUG: '0'
+
+jobs:
+  windows:
+    name: ${{ matrix.job }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {job: windows, shard: '1'}
+          - {job: windows-linker-2, shard: '2'}
+          - {job: windows-workspace}
+          - {job: windows-release}
+    runs-on: windows-2025
+    # An uncached PE LTO runtime build adds about 30 minutes on a 4-core runner,
+    # so allow every matrix job time to build it on a cache miss. Building
+    # every crate's integration tests takes the workspace job longer still.
+    timeout-minutes: ${{ matrix.job == 'windows-workspace' && 180 || 120 }}
+    env:
+      # The test profile builds many small crates in parallel.
+      CARGO_PROFILE_CI_TEST_CODEGEN_UNITS: '1'
+      SCCACHE_DIR: ${{ github.workspace }}/target/native-tests-sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pinned-windows
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          resolution-strategy: lowest
+          enable-cache: false
+      - name: Install uv-managed Python
+        run: uv python install
+      - name: Install LLVM 22 tools
+        shell: pwsh
+        run: |
+          . .\scripts\ci-install-windows-llvm.ps1
+          foreach ($tool in @('clang', 'llvm-readobj', 'llvm-dlltool', 'llvm-lib', 'lld-link')) {
+            $command = Get-Command $tool -ErrorAction Stop
+            Write-Host "$tool -> $($command.Source)"
+          }
+          llvm-readobj --version | Select-Object -First 1
+      - name: Windows PowerShell development environment
+        shell: powershell
+        run: |
+          [Environment]::SetEnvironmentVariable('BALD_NATIVE_LLVM', $env:BALD_NATIVE_LLVM, 'User')
+          . .\scripts\windows-env.ps1 -Quiet
+          . .\scripts\windows-env.ps1 -Quiet
+          foreach ($tool in @('cl.exe', 'link.exe', 'clang.exe', 'lld-link.exe')) {
+            Get-Command $tool -ErrorAction Stop
+          }
+          if ((Get-Command clang.exe).Source -ne (Join-Path $env:BALD_NATIVE_LLVM 'bin\clang.exe')) {
+            throw 'windows-env.ps1 did not prioritize the configured native LLVM'
+          }
+      - uses: ./.github/actions/windows-pe-lto
+        with:
+          save: ${{ matrix.job == 'windows' }}
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          uv run --managed-python --script scripts/reference_lld.py lld-link
+      - name: Clippy
+        if: matrix.job == 'windows-release'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Production release build
+        if: matrix.job == 'windows-release'
+        run: cargo build --release --locked -p bald
+      - uses: ./.github/actions/windows-rust-cache
+        if: matrix.shard
+        with:
+          key-prefix: bald-native-tests-sccache-v1
+      - uses: ./.github/actions/windows-rust-cache
+        if: matrix.job == 'windows-workspace'
+        with:
+          key-prefix: bald-workspace-tests-sccache-v1
+      - name: PDB debugger validation
+        # Links Clang and MSVC objects with the release build and checks the
+        # PDB with llvm-pdbutil and CDB: plain, ICF, GC with ICF, and MSVC
+        # type-server PDBs.
+        if: matrix.job == 'windows-release'
+        shell: powershell
+        run: |
+          $cdb = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (-not (Test-Path $cdb)) {
+            # Windows SDK 10.0.28000.2957 installer; its debugger feature alone.
+            $sdk = Join-Path $env:RUNNER_TEMP 'winsdksetup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2382519' -OutFile $sdk
+            $signature = Get-AuthenticodeSignature $sdk
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              throw 'Windows SDK installer signature is not a valid Microsoft signature'
+            }
+            $install = Start-Process -FilePath $sdk -ArgumentList '/features', 'OptionId.WindowsDesktopDebuggers', '/quiet', '/norestart' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "Windows SDK debugger installation failed: $($install.ExitCode)" }
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'pdb-validation'
+          .\scripts\test-pdb-windows.ps1 -OutputDirectory "$root\plain"
+          .\scripts\test-pdb-windows.ps1 -Icf -OutputDirectory "$root\icf"
+          .\scripts\test-pdb-windows.ps1 -GcSections -Icf -OutputDirectory "$root\gc-icf"
+          .\scripts\test-pdb-windows.ps1 -TypeServer -GcSections -Icf -OutputDirectory "$root\type-server"
+      - name: Workspace tests
+        # Every other crate's unit and integration tests, as the Linux and
+        # macOS workspace jobs run them; the linker's own run below.
+        if: matrix.job == 'windows-workspace'
+        shell: powershell
+        env:
+          CARGO_PROFILE_CI_TEST_OPT_LEVEL: '0'
+          BALD_INTERNAL_REPLACE_SPACING: "0"
+          BALD_REQUIRE_NATIVE_LTO: "1"
+        run: |
+          . .\scripts\windows-env.ps1 -Quiet
+          cargo test --config .github/windows-native-tests.toml --profile ci-test --locked --workspace --exclude bald --tests --no-fail-fast -- --nocapture
+          exit $LASTEXITCODE
+      - name: Linker integration tests
+        if: matrix.shard
+        shell: powershell
+        env:
+          BALD_REQUIRE_PE_LTO: "1"
+          LINKER_SHARD: ${{ matrix.shard }}
+        run: |
+          . .\scripts\windows-env.ps1 -Quiet
+          Get-Command mt.exe -ErrorAction Stop | Out-Null
+          $targets = @(python scripts/ci/linker-test-targets.py $env:LINKER_SHARD)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --config .github/windows-native-tests.toml --config 'profile.ci-test.package.bald.opt-level=0' --profile ci-test --locked -p bald @targets --no-fail-fast -- --nocapture
+          exit $LASTEXITCODE
+      - name: Report compiler cache statistics
+        if: matrix.job != 'windows-release'
+        run: sccache --stop-server
+
+  windows-arm64:
+    # Windows on ARM64 exists only as desktop Windows 11 (Snapdragon X
+    # laptops), where the npm package's aarch64-pc-windows-msvc linker runs.
+    # The jobs above are x64 throughout (toolset, LLVM, PE LTO SDK, and the
+    # linker suite's x64 fixtures), so this one builds natively and runs the
+    # workspace tests: the host code (allocators, affinity, output mapping,
+    # publication) behind every link.
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pinned-windows
+        with:
+          arch: arm64
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          resolution-strategy: lowest
+          enable-cache: false
+      - name: Install uv-managed Python
+        run: uv python install
+      # The LTO helper must share LLVM's runtime with libLTO: a shared SDK,
+      # which the image's static C:\Program Files\LLVM is not. As the npm
+      # release's win32-arm64 build, use MSYS2's (it also brings clang and
+      # the LLVM tools the tests run).
+      # MSYS2 has no snapshot service, so these packages follow its current
+      # release; the MSVC toolset and SDK above are pinned.
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
+        with:
+          msystem: CLANGARM64
+          update: true
+          # paccache can fail after a successful SDK install on Windows ARM64.
+          cache: false
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-llvm
+      - name: Select the packaged SDK
+        shell: msys2 {0}
+        run: |
+          prefix=$(cygpath -m /clangarm64)
+          echo "LLVM_CONFIG=$prefix/bin/llvm-config.exe" >> "$GITHUB_ENV"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - name: Native ARM64 Rust host
+        shell: bash
+        run: |
+          rustup set default-host aarch64-pc-windows-msvc
+          rustup toolchain install
+          rustc --version --verbose
+          rustc --version --verbose | grep -q 'host: aarch64-pc-windows-msvc'
+          "$LLVM_CONFIG" --host-target --version --shared-mode lto all-targets
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Workspace tests
+        env:
+          CARGO_PROFILE_CI_TEST_OPT_LEVEL: '0'
+          CARGO_PROFILE_CI_TEST_CODEGEN_UNITS: '1'
+        run: cargo test --profile ci-test --locked --workspace --exclude bald --tests --no-fail-fast -- --nocapture
+
+  windows-msys2-lto:
+    # Use the prebuilt SDK with the ordinary MSVC Rust host. LLVM and the
+    # helper use MSYS2's GNU C++ ABI behind Bald's C interface.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/target/msys2-sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: '0'
+      # sccache passes each dependency path to rustc on the Windows command line.
+      CARGO_BUILD_BUILD_DIR: D:/b
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/msys2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pinned-windows
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-llvm
+      - name: Select the packaged SDK
+        shell: msys2 {0}
+        run: |
+          prefix=$(cygpath -m /clang64)
+          echo "BALD_TEST_MSYS2_SDK=$prefix" >> "$GITHUB_ENV"
+          echo "LLVM_CONFIG=$prefix/bin/llvm-config.exe" >> "$GITHUB_ENV"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - name: Confirm the Rust and LLVM ABIs
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          $rust = rustc --version --verbose
+          $rust
+          if (-not ($rust -match 'host: x86_64-pc-windows-msvc')) { throw 'Expected the MSVC Rust host' }
+          & $env:LLVM_CONFIG --host-target --version --shared-mode lto all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: ./.github/actions/windows-rust-cache
+        with:
+          key-prefix: bald-msys2-sccache-v1
+      - name: Cargo source installation with packaged LLVM
+        shell: pwsh
+        run: |
+          Remove-Item Env:CXX -ErrorAction SilentlyContinue
+          cargo install --locked --config 'build.rustc-wrapper="sccache"' --profile ci-test --path crates/bald --root "$env:RUNNER_TEMP/msys2-bald"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installed linker and Windows LTO correctness
+        shell: pwsh
+        env:
+          BALD_REQUIRE_MSYS2_LTO: '1'
+          BALD_REQUIRE_NATIVE_LTO: '1'
+        run: |
+          Remove-Item Env:CXX -ErrorAction SilentlyContinue
+          cargo run --profile ci-test --config 'build.rustc-wrapper="sccache"' --locked -p bald-test-support-installed-lto --features lto -- "$env:RUNNER_TEMP/msys2-bald/bin/bald.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: SDK discovery and compiler regression tests
+        run: cargo test --profile ci-test --config 'build.rustc-wrapper="sccache"' --locked -p bald-lto-build -p bald-lto-build-lib -p bald-llvm-locate -- --nocapture
+      - name: Report compiler cache statistics
+        run: sccache --stop-server
+
+  windows-gnullvm:
+    # MSVC rustc speaks link.exe syntax. This host toolchain exercises the
+    # GNU-style command line used when Bald links a real Rust std application.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pinned-windows
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          resolution-strategy: lowest
+          enable-cache: false
+      - name: Install uv-managed Python
+        run: uv python install
+      - name: Install LLVM-MinGW
+        # The gnullvm Rust host expects the target-prefixed clang driver and
+        # MinGW CRT. Match the LLVM-MinGW release pinned by rustup's own CI.
+        shell: pwsh
+        run: |
+          $version = "20260616"
+          $archive = "llvm-mingw-$version-ucrt-x86_64.zip"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archive"
+          $destination = Join-Path $env:RUNNER_TEMP $archive
+          $install = Join-Path $env:RUNNER_TEMP "llvm-mingw-$version-ucrt-x86_64"
+
+          & aria2c --max-connection-per-server=8 --split=8 `
+            --dir="$env:RUNNER_TEMP" --out="$archive" "$url"
+          if ($LASTEXITCODE -ne 0) {
+            throw "failed to download LLVM-MinGW $version"
+          }
+          & 7z x "$destination" "-o$env:RUNNER_TEMP" -y
+          if ($LASTEXITCODE -ne 0) {
+            throw "failed to extract LLVM-MinGW $version"
+          }
+          $bin = Join-Path $install "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $env:PATH = "$bin;$env:PATH"
+          Get-Command x86_64-w64-mingw32-clang -ErrorAction Stop
+          x86_64-w64-mingw32-clang --version | Select-Object -First 1
+      - name: Install GNU/LLVM Rust host
+        run: rustup toolchain install 1.100.0-x86_64-pc-windows-gnullvm --profile minimal
+      - name: Real gnullvm standard-library link
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-gnullvm
+        run: |
+          rustc --version --verbose
+          cargo test --profile ci-test --locked -p bald --no-default-features --test pe_runtime rust_gnullvm_standard_library_program_links_and_runs -- --exact --nocapture
