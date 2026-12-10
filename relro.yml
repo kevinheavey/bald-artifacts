@@ -1,0 +1,154 @@
+name: RELRO runtime
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relro-runtime-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Steps that run bald outside scripts/test-all.sh compare its links with
+# other linkers' and recorded expectations: the layout without slack.
+env:
+  BALD_INTERNAL_TEST_DEFAULT_INCREMENTAL: "0"
+
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    # Pinned on x86-64 only (Ubuntu's snapshot service has no ARM ports archive): see .github/actions/pinned-ubuntu. An empty image runs
+    # the other entries on their runners.
+    container:
+      image: ${{ matrix.runner == 'ubuntu-24.04' && 'ubuntu:24.04@sha256:561618e2c15bf2397621dd04f96926663a3b5616c189cf7e38db7e82f5c538ea' || '' }}
+      # init reaps orphans (GitHub's PID 1 here is tail); privileged gives the
+      # job the root powers it has through sudo on the runner itself; /tmp is
+      # the runner's own filesystem, not the container's OverlayFS; no core files
+      # (see .github/actions/pinned-ubuntu).
+      options: ${{ matrix.runner == 'ubuntu-24.04' && '--init --privileged -v /tmp:/tmp --ulimit core=0' || '' }}
+    # Container steps default to sh; the jobs' steps are written for bash.
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 75
+    env:
+      # These tests inspect and load the linked ELF files. Compiling the linker
+      # itself accounted for over 16 minutes of the x64 native test step.
+      CARGO_PROFILE_CI_TEST_OPT_LEVEL: '0'
+      CARGO_PROFILE_CI_TEST_DEBUG: '0'
+      CARGO_PROFILE_CI_TEST_CODEGEN_UNITS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      KERNEL_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/pinned-ubuntu
+        if: matrix.runner == 'ubuntu-24.04'
+        with:
+          packages: binutils clang llvm-dev lld bison flex texinfo
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          resolution-strategy: lowest
+          enable-cache: false
+      - name: Install uv-managed Python
+        run: uv python install
+      - name: Install native ARM64 loader prerequisites
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential binutils clang llvm-dev lld
+      - name: Loader test prerequisites
+        run: |
+          command -v gcc
+          command -v readelf
+          command -v ld
+          uname -m
+          getconf PAGESIZE
+          rustup show active-toolchain
+      - name: Native page-boundary and permission tests
+        shell: bash
+        run: |
+          set -o pipefail
+          # Keep the native modules together so an unavailable cross compiler in
+          # the other RELRO fixtures cannot hide a skipped native loader test.
+          cargo test --profile ci-test --locked -p bald --test elf_shared \
+            -- relro:: relro_matrix:: --nocapture --test-threads=1 2>&1 | tee relro-tests.log
+          for test in \
+            relro::terminal_relro_with_large_pages_can_be_loaded \
+            relro_matrix::relro_boundaries_and_permissions \
+            relro_matrix::lazy_binding_and_norelro_permissions \
+            relro_matrix::script_relro_uses_data_segment_maximum_like_gnu_ld
+          do
+            grep -F "test $test ... " relro-tests.log
+          done
+          if grep -q 'skipping:' relro-tests.log; then
+            echo 'A required native loader test skipped' >&2
+            exit 1
+          fi
+          cargo test --profile ci-test --locked -p bald --test elf_shared relro \
+            -- --skip relro:: --skip relro_matrix:: --nocapture --test-threads=1 2>&1 | tee -a relro-tests.log
+      - name: Cache pinned GNU binutils
+        if: matrix.runner == 'ubuntu-24.04'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/bald-test
+          key: binutils-2.44-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-gnu-ld.sh') }}
+      - name: Linker-script semantic regressions with GNU ld 2.44
+        if: matrix.runner == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          scripts/build-gnu-ld.sh "$RUNNER_TEMP/bald-test" > "$RUNNER_TEMP/binutils-paths"
+          mapfile -t built < "$RUNNER_TEMP/binutils-paths"
+          cargo test --profile ci-test --locked -p bald-script -p bald-script-expr -p bald-layout-script-state
+          BALD_REFERENCE_GNU_LD="${built[0]}" cargo test --profile ci-test --locked -p bald \
+            --test elf_linker_scripts --test elf_linker_script_semantics
+      - name: System VM prerequisites
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          sudo apt-get install --no-install-recommends -y qemu-system-arm busybox-static flex bison bc libelf-dev cpio
+      - name: Cache RELRO guest kernels
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        uses: actions/cache@v5
+        with:
+          # The harness pins the kernel version and configures both page sizes.
+          key: relro-kernels-v1-${{ matrix.runner }}-${{ hashFiles('scripts/test-relro-kernels.sh') }}
+          path: |
+            ${{ runner.temp }}/relro-kernels/build-16384/arch/arm64/boot/Image
+            ${{ runner.temp }}/relro-kernels/build-16384/.config
+            ${{ runner.temp }}/relro-kernels/build-65536/arch/arm64/boot/Image
+            ${{ runner.temp }}/relro-kernels/build-65536/.config
+      - name: Real 16 KiB and 64 KiB Linux kernels
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          set -o pipefail
+          harness=$(cargo test --profile ci-test --locked -p bald --test elf_shared --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "elf_shared" and .profile.test and .executable) | .executable')
+          scripts/test-relro-kernels.sh target/ci-test "$RUNNER_TEMP/relro-kernels" "$harness"
+      - name: Kernel failure diagnostics
+        if: failure() && matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          for log in "$RUNNER_TEMP"/relro-kernels/build-*.log "$RUNNER_TEMP"/relro-kernels/runtime-*.log; do
+            if test -f "$log"; then
+              echo "$log"
+              tail -100 "$log"
+            fi
+          done
+      - name: Preserve runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: relro-runtime-${{ matrix.runner }}
+          path: |
+            relro-tests.log
+            ${{ runner.temp }}/relro-kernels/runtime-*.log
+            ${{ runner.temp }}/relro-kernels/build-*/.config
+            ${{ runner.temp }}/relro-kernels/kernel.sha256
+            ${{ runner.temp }}/relro-kernels/binaries.sha256
+          retention-days: 14
+          include-hidden-files: true

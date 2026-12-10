@@ -1,0 +1,22 @@
+name: Check RELRO guest selection
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 902c5d6867775f15e7f1706dbb2ed9fa58095abb
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - run: |
+          cat .candidate/guest.sh > scripts/test-relro-kernels.sh
+          cp .candidate/relro.yml .github/workflows/relro-runtime.yml
+          rm -rf .candidate
+          bash -n scripts/test-relro-kernels.sh
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
