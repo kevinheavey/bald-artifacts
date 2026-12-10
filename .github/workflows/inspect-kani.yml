@@ -1,40 +1,21 @@
-name: Compare scheduled Kani proof coverage
+name: Summarize compiler diagnostics by location
 on: [push]
 permissions:
   contents: read
 jobs:
-  compare:
+  report:
     runs-on: ubuntu-24.04
     steps:
-      - name: Compare compiler failures, harnesses and verdicts
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP"
-          for mode in serial parallel; do
-            gh run download 48608418777 --repo kevinheavey/bald --name kani-$mode --dir "$mode"
-          done
+          gh run download 48608418777 -R kevinheavey/bald --name kani-serial --dir verifier
           python3 - <<'PY'
-          from collections import Counter
-          from pathlib import Path
           import re
-          def results(mode):
-              crate = None
-              harnesses, failures, crates, verdicts = Counter(), Counter(), {}, {}
-              for line in Path(mode, "kani.txt").read_text(errors="replace").splitlines():
-                  if line.startswith("::group::kani "):
-                      crate = line.removeprefix("::group::kani ")
-                  if m := re.fullmatch(r"(?:Thread \d+: )?Checking harness (.+)\.\.\.", line):
-                      harnesses[(crate, m[1])] += 1
-                  if m := re.fullmatch(r"Verification failed for - (.+)", line):
-                      failures[(crate, m[1])] += 1
-                  if m := re.fullmatch(r"(ok|FAIL) +(\S+) \(\d+ s\)", line):
-                      crates[m[2]] = m[1]
-                  if line.startswith("Complete - "):
-                      verdicts.setdefault(crate, []).append(line)
-              return harnesses, failures, crates, verdicts
-          a = results("serial")
-          b = results("parallel")
-          assert a == b, [(i, list(x.items())[:2], list(y.items())[:2]) for i,(x,y) in enumerate(zip(a,b)) if x!=y]
-          print(f"Identical results for {len(a[2])} crates and {sum(a[0].values())} executed harnesses, including {sum(a[1].values())} reported proof failures.")
+          from pathlib import Path
+          s = re.sub(r'\x1b\[[0-9;]*m','',Path("verifier/kani.txt").read_text(errors="replace"))
+          unique = sorted(set(re.findall(r'^error(?:\[[^\]]+\])?: [^\n]+\n\s*--> [^\n]+', s, flags=re.M)))
+          print('\n'.join(unique))
+          print('\n'.join(sorted(set(re.findall(r'^Verification failed for - .*$',s,re.M)))))
           PY
