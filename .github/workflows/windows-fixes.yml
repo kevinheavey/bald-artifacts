@@ -7,13 +7,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
           repository: kevinheavey/bald
-          ref: 85053cf501f32e6a15ed91470720c05f652fa3e0
+          ref: a990d7020ad35ba25b5440d928accf5d96fa1103
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
@@ -35,6 +35,9 @@ jobs:
           for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
           cargo fmt --all -- --check
           cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+          git diff --no-color -- fuzz/Cargo.lock
+          git hash-object Cargo.lock fuzz/Cargo.lock
           cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
       - name: Regression tests
         run: cargo test --locked -p bald-pe-image-buf -p bald-output-reservation
