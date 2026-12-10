@@ -1,0 +1,60 @@
+name: Verify Windows fixes
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 85053cf501f32e6a15ed91470720c05f652fa3e0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: .verification
+          persist-credentials: false
+      - name: Apply candidate
+        shell: python
+        run: |
+          import json, pathlib
+          for e in json.loads(pathlib.Path('.verification/changes.json').read_text()):
+              p = pathlib.Path(e['p'])
+              s = p.read_text(encoding='utf8')
+              assert s.count(e['old']) == 1, str(p)
+              p.write_bytes(s.replace(e['old'], e['nu']).encode())
+      - name: Repository checks
+        if: runner.os == 'Linux'
+        run: |
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          cargo fmt --all -- --check
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+      - name: Regression tests
+        run: cargo test --locked -p bald-pe-image-buf -p bald-output-reservation
+      - name: Lint changed file handling
+        run: cargo clippy --locked -p bald-pe-image-buf -p bald-output-reservation --all-targets -- -D warnings
+      - uses: ./.github/actions/pinned-windows
+        if: matrix.os == 'windows-2025'
+      - name: Install LLVM
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: . .\scripts\ci-install-windows-llvm.ps1
+      - name: MinGW linker driver integration
+        if: matrix.os == 'windows-2025'
+        shell: powershell
+        env:
+          BALD_INTERNAL_TEST_DEFAULT_INCREMENTAL: '0'
+          CARGO_PROFILE_CI_TEST_OPT_LEVEL: '0'
+          CARGO_PROFILE_CI_TEST_DEBUG: '0'
+        run: |
+          . .\scripts\windows-env.ps1 -Quiet
+          Get-Command x86_64-w64-mingw32-gcc -ErrorAction Stop
+          cargo test --profile ci-test --locked -p bald --test pe_coff_links mingw_links_report_plugins_bald_does_not_run -- --nocapture
+          exit $LASTEXITCODE
