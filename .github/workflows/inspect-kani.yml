@@ -1,0 +1,20 @@
+name: Inspect nightly verifier failures
+on: [push]
+permissions:
+  contents: read
+jobs:
+  diagnostics:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Read Kani compiler diagnostics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 48608418777 --repo kevinheavey/bald --name kani-batched --dir "$RUNNER_TEMP/batched"
+          grep -B2 -A15 -m2 'trailing semicolon in macro' "$RUNNER_TEMP/batched/kani.txt"
+      - name: Identify failing crates in the last scheduled run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api 'repos/kevinheavey/bald/actions/jobs/149119184867/logs' > "$RUNNER_TEMP/scheduled.log"
+          grep -E 'Z (FAIL bald-|kani: [0-9]+ of|error(\[.*\])?:)' "$RUNNER_TEMP/scheduled.log" | sort -u | tail -80
