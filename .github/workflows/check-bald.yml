@@ -16,7 +16,7 @@ jobs:
         run: |
           for job in 149239877534 149239877772 149247483272 149247483264; do
             if [[ $(gh api "repos/kevinheavey/bald/actions/jobs/$job" --jq .status) == completed ]]; then
-              gh api "repos/kevinheavey/bald/actions/jobs/$job/logs" > "$RUNNER_TEMP/$job.log"
+              gh api --allow-escape-sequences "repos/kevinheavey/bald/actions/jobs/$job/logs" > "$RUNNER_TEMP/$job.log"
               python3 summarize.py "$job" "$RUNNER_TEMP/$job.log"
             fi
           done
