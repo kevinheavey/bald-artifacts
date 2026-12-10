@@ -16,5 +16,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api 'repos/kevinheavey/bald/actions/jobs/149119184867/logs' > "$RUNNER_TEMP/scheduled.log"
+          gh api --allow-escape-sequences 'repos/kevinheavey/bald/actions/jobs/149119184867/logs' > "$RUNNER_TEMP/scheduled.log"
           grep -E 'Z (FAIL bald-|kani: [0-9]+ of|error(\[.*\])?:)' "$RUNNER_TEMP/scheduled.log" | sort -u | tail -80
