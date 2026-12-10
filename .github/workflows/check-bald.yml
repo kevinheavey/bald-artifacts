@@ -1,0 +1,30 @@
+name: Check the Bald Windows CI profile
+on:
+  push:
+    branches: [verify/bald-windows-profile-20261210]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: c0614839d671e7d42a73b6e949977b4d9f0d7ab4
+          path: bald
+          persist-credentials: false
+      - name: Check the proposed workflow in Bald
+        working-directory: bald
+        run: |
+          cp ../ci-windows.yml .github/workflows/ci-windows.yml
+          git diff --check
+          python3 scripts/check-crate-size.py
+          python3 scripts/check-wildcard-imports.py
+          python3 scripts/check-path-attributes.py
+          python3 scripts/check-env-reads.py
+          python3 scripts/check-pub-use.py
+          python3 scripts/check-git-size.py
+          python3 scripts/check-ci-pins.py
+          git hash-object .github/workflows/ci-windows.yml
