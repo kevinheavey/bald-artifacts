@@ -1,22 +1,40 @@
-name: Read Windows CI timings and test failures
+name: Check the Bald Windows CI profile
 on:
   push:
     branches: [verify/bald-windows-profile-20261210]
 permissions:
   contents: read
-  actions: read
 jobs:
-  report:
+  check:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Summarize finished Bald jobs
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 7a6ac684a1bf8d071ef67724f3c7a2e75ac88773
+          path: bald
+          persist-credentials: false
+      - name: Check the proposed workflow in Bald
+        working-directory: bald
         run: |
-          for job in 149239877534 149239877772 149247483272 149247483264; do
-            if [[ $(gh api "repos/kevinheavey/bald/actions/jobs/$job" --jq .status) == completed ]]; then
-              gh api --allow-escape-sequences "repos/kevinheavey/bald/actions/jobs/$job/logs" > "$RUNNER_TEMP/$job.log"
-              python3 summarize.py "$job" "$RUNNER_TEMP/$job.log"
-            fi
-          done
+          cp ../replace-eh.rs crates/bald-elf-replace-eh/src/lib.rs
+          cp ../header-symbols.rs crates/bald-elf-header-symbols/src/lib.rs
+          cp ../ci-windows.yml .github/workflows/ci-windows.yml
+          git diff --check
+          python3 scripts/check-crate-size.py
+          python3 scripts/check-wildcard-imports.py
+          python3 scripts/check-path-attributes.py
+          python3 scripts/check-env-reads.py
+          python3 scripts/check-pub-use.py
+          python3 scripts/check-git-size.py
+          python3 scripts/check-ci-pins.py
+          rustfmt --edition 2024 --check crates/bald-elf-header-symbols/src/lib.rs crates/bald-elf-replace-eh/src/lib.rs
+          git hash-object .github/workflows/ci-windows.yml crates/bald-elf-header-symbols/src/lib.rs
+          cp ../ci-windows-combined.yml .github/workflows/ci-windows.yml
+          git diff --check
+          python3 scripts/check-ci-pins.py
+          python3 scripts/check-git-size.py
+      - name: Clippy for the affected crates
+        working-directory: bald
+        run: cargo clippy --all-targets --locked -p bald-elf-header-symbols -p bald-elf-replace-eh -- -D warnings
