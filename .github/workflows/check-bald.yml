@@ -12,12 +12,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: kevinheavey/bald
-          ref: c0614839d671e7d42a73b6e949977b4d9f0d7ab4
+          ref: 7a6ac684a1bf8d071ef67724f3c7a2e75ac88773
           path: bald
           persist-credentials: false
       - name: Check the proposed workflow in Bald
         working-directory: bald
         run: |
+          cp ../header-symbols.rs crates/bald-elf-header-symbols/src/lib.rs
           cp ../ci-windows.yml .github/workflows/ci-windows.yml
           git diff --check
           python3 scripts/check-crate-size.py
@@ -27,4 +28,9 @@ jobs:
           python3 scripts/check-pub-use.py
           python3 scripts/check-git-size.py
           python3 scripts/check-ci-pins.py
-          git hash-object .github/workflows/ci-windows.yml
+          rustfmt --edition 2024 --check crates/bald-elf-header-symbols/src/lib.rs
+          git hash-object .github/workflows/ci-windows.yml crates/bald-elf-header-symbols/src/lib.rs
+          cp ../ci-windows-probe.yml .github/workflows/ci-windows.yml
+          git diff --check
+          python3 scripts/check-ci-pins.py
+          python3 scripts/check-git-size.py

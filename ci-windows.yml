@@ -37,8 +37,6 @@ jobs:
     # every crate's integration tests takes the workspace job longer still.
     timeout-minutes: ${{ matrix.job == 'windows-workspace' && 180 || 120 }}
     env:
-      # The test profile builds many small crates in parallel.
-      CARGO_PROFILE_CI_TEST_CODEGEN_UNITS: '1'
       SCCACHE_DIR: ${{ github.workspace }}/target/native-tests-sccache
       SCCACHE_CACHE_SIZE: 2G
       SCCACHE_IDLE_TIMEOUT: '0'
@@ -125,7 +123,6 @@ jobs:
         if: matrix.job == 'windows-workspace'
         shell: powershell
         env:
-          CARGO_PROFILE_CI_TEST_OPT_LEVEL: '0'
           BALD_INTERNAL_REPLACE_SPACING: "0"
           BALD_REQUIRE_NATIVE_LTO: "1"
         run: |
@@ -143,8 +140,7 @@ jobs:
           # Every bald test target: PE links natively, and ELF, Mach-O and
           # Wasm links cross from a Windows host. Targets gated to other
           # hosts compile to empty binaries.
-          # Only the test harnesses and thin driver live in the bald package.
-          cargo test --config .github/windows-native-tests.toml --config 'profile.ci-test.package.bald.opt-level=0' --profile ci-test --locked -p bald --tests --no-fail-fast -- --nocapture
+          cargo test --config .github/windows-native-tests.toml --profile ci-test --locked -p bald --tests --no-fail-fast -- --nocapture
           exit $LASTEXITCODE
       - name: Report compiler cache statistics
         if: matrix.job != 'windows-release'
@@ -214,6 +210,8 @@ jobs:
       SCCACHE_DIR: ${{ github.workspace }}/target/msys2-sccache
       SCCACHE_CACHE_SIZE: 2G
       SCCACHE_IDLE_TIMEOUT: '0'
+      # sccache passes each dependency path to rustc on the Windows command line.
+      CARGO_BUILD_BUILD_DIR: D:/b
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/msys2
     steps:
       - uses: actions/checkout@v7
