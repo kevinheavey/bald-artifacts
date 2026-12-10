@@ -1,0 +1,23 @@
+name: Check RELRO test selection and Windows lint fix
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 52bc8c578b76f992a29f7599a18f79901c4a7038
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - run: |
+          cp .candidate/relro.yml .github/workflows/relro-runtime.yml
+          cp .candidate/relocs.rs crates/bald-output-dyn-relocs/src/lib.rs
+          rm -rf .candidate
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          cargo fmt --check -p bald-output-dyn-relocs
+          cargo clippy --locked --all-targets -p bald-output-dyn-relocs -- -D warnings
