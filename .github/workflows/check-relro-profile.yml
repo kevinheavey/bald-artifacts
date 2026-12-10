@@ -1,0 +1,21 @@
+name: Check RELRO profile
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: bce3159e84fe8bc0d255046f13e013f218f1bc36
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - run: |
+          cp .candidate/proposed.yml .github/workflows/relro-runtime.yml
+          rm -rf .candidate
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          python3 -c "import yaml,pathlib; yaml.safe_load(pathlib.Path('.github/workflows/relro-runtime.yml').read_text())"
