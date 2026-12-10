@@ -1,0 +1,23 @@
+name: Verify archive partition regression
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 1102c5c0e7e52b76942f97c7eca916854658a526
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - run: |
+          cp .candidate/route.rs crates/bald-resolve-extract-types/src/lib.rs
+          rm -rf .candidate
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          cargo fmt --check -p bald-resolve-extract-types
+          cargo clippy --locked -p bald-resolve-extract-types --all-targets -- -D warnings
+          cargo test --locked -p bald-resolve-extract-types
