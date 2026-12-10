@@ -1,0 +1,29 @@
+name: Verify Windows fixes
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: ed24660add7e0261569727816a77cf33f4017532
+          persist-credentials: false
+      - name: Repository checks
+        if: runner.os == 'Linux'
+        run: |
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          cargo fmt --all -- --check
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+      - name: Regression tests
+        run: cargo test --locked -p bald-pe-image-buf -p bald-output-reservation
+      - name: Lint changed file handling
+        run: cargo clippy --locked -p bald-pe-image-buf -p bald-output-reservation --all-targets -- -D warnings
