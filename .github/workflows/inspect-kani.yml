@@ -1,20 +1,40 @@
-name: Inspect nightly verifier failures
+name: Compare scheduled Kani proof coverage
 on: [push]
 permissions:
   contents: read
 jobs:
-  diagnostics:
+  compare:
     runs-on: ubuntu-24.04
     steps:
-      - name: Read Kani compiler diagnostics
+      - name: Compare compiler failures, harnesses and verdicts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 48608418777 --repo kevinheavey/bald --name kani-batched --dir "$RUNNER_TEMP/batched"
-          grep -B2 -A15 -m2 'trailing semicolon in macro' "$RUNNER_TEMP/batched/kani.txt"
-      - name: Identify failing crates in the last scheduled run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --allow-escape-sequences 'repos/kevinheavey/bald/actions/jobs/149119184867/logs' > "$RUNNER_TEMP/scheduled.log"
-          grep -E 'Z (FAIL bald-|kani: [0-9]+ of|error(\[.*\])?:)' "$RUNNER_TEMP/scheduled.log" | sort -u | tail -80
+          cd "$RUNNER_TEMP"
+          for mode in serial parallel; do
+            gh run download 48608418777 --repo kevinheavey/bald --name kani-$mode --dir "$mode"
+          done
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import re
+          def results(mode):
+              crate = None
+              harnesses, failures, crates, verdicts = Counter(), Counter(), {}, {}
+              for line in Path(mode, "kani.txt").read_text(errors="replace").splitlines():
+                  if line.startswith("::group::kani "):
+                      crate = line.removeprefix("::group::kani ")
+                  if m := re.fullmatch(r"(?:Thread \d+: )?Checking harness (.+)\.\.\.", line):
+                      harnesses[(crate, m[1])] += 1
+                  if m := re.fullmatch(r"Verification failed for - (.+)", line):
+                      failures[(crate, m[1])] += 1
+                  if m := re.fullmatch(r"(ok|FAIL) +(\S+) \(\d+ s\)", line):
+                      crates[m[2]] = m[1]
+                  if line.startswith("Complete - "):
+                      verdicts.setdefault(crate, []).append(line)
+              return harnesses, failures, crates, verdicts
+          a = results("serial")
+          b = results("parallel")
+          assert a == b, [(i, list(x.items())[:2], list(y.items())[:2]) for i,(x,y) in enumerate(zip(a,b)) if x!=y]
+          print(f"Identical results for {len(a[2])} crates and {sum(a[0].values())} executed harnesses, including {sum(a[1].values())} reported proof failures.")
+          PY
