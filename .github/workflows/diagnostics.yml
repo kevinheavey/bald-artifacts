@@ -1,0 +1,27 @@
+name: Check native build diagnostics
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: 373b8aa9660436957ab7cb2d104b40223d6ad090
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - run: |
+          cp .candidate/directives.rs crates/bald-coff-directives/src/lib.rs
+          cp .candidate/bases.rs crates/bald-layout-script-phdr/src/bases.rs
+          rm -rf .candidate
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          cargo fmt --check -p bald-coff-directives -p bald-layout-script-phdr
+          cargo clippy --locked --all-targets -p bald-coff-directives -p bald-layout-script-phdr -- -D warnings
+          cargo test --locked -p bald-coff-directives -p bald-layout-script-phdr
