@@ -1,0 +1,40 @@
+name: Check linker sharding
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kevinheavey/bald
+          ref: bce3159e84fe8bc0d255046f13e013f218f1bc36
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+      - name: Check proposed workflows and target coverage
+        run: |
+          cp .candidate/proposed/.github/workflows/*.yml .github/workflows/
+          cp .candidate/proposed/scripts/ci/*.py scripts/ci/
+          rm -rf .candidate
+          git diff --check
+          for check in crate-size wildcard-imports path-attributes env-reads pub-use git-size; do python3 scripts/check-$check.py; done
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          import yaml
+          for path in ['ci-windows.yml', 'ci-workspace.yml']:
+              yaml.safe_load(Path('.github/workflows', path).read_text())
+          def selection(shard):
+              args = subprocess.check_output(['python3', 'scripts/ci/linker-test-targets.py', str(shard)], text=True).splitlines()
+              pairs = set(zip(args[::2], args[1::2], strict=True))
+              assert len(pairs) * 2 == len(args)
+              return pairs
+          a, b = selection(1), selection(2)
+          packages = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1']))['packages']
+          targets = next(p['targets'] for p in packages if p['name'] == 'bald')
+          expected = {('--' + t['kind'][0], t['name']) for t in targets if t['test']}
+          assert not a & b and a | b == expected
+          print(f'{len(a)} + {len(b)} = {len(expected)} targets, each selected once')
+          PY
