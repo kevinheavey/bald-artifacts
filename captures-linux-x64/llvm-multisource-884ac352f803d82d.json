@@ -1,0 +1,21 @@
+{
+ "schema": "bald.artifact",
+ "kind": "captures",
+ "platform": "linux-x64",
+ "name": "llvm-multisource",
+ "key": "884ac352f803d82d",
+ "root": "/workspace/scratch/multisource-release",
+ "parts": [
+  {
+   "asset": "llvm-multisource-884ac352f803d82d.part0.tar.zst",
+   "sha256": "f0c096e4c17bab2a94048bccabed3bd836f77c03cbe63b1e0c7e9da186f3507a",
+   "bytes": 2049654,
+   "files": 200
+  }
+ ],
+ "host_inputs": [],
+ "directories": [
+  "runtime/litsupport/CMakeFiles"
+ ],
+ "symlinks": []
+}
